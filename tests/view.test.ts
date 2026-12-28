@@ -17,6 +17,7 @@ type Options = {
   partBytes?: number[] // sizes of the copies sips makes, in turn
   links?: Record<string, string> // a path's ending, and the real path it leads to
   hasSips?: boolean
+  python?: { where: string; exitCode: number; stdout: string } // what where.exe finds, and how prepare.py ends
 }
 
 // env: environment variables. files: the image files that exist, by the end of their path.
@@ -24,7 +25,7 @@ type Options = {
 // envs (their environment), commands (registered slash commands), kept (state kept with the transcript), panes (opened and closed)
 function fakeHost(
   on: On, env: Record<string, string>, files: string[],
-  { cell, size = [1440, 480], said = [], failsBig = false, partBytes = [], links = {}, hasSips = true }: Options = {},
+  { cell, size = [1440, 480], said = [], failsBig = false, partBytes = [], links = {}, hasSips = true, python }: Options = {},
 ) {
   const runs: string[][] & { envs: (Record<string, string> | undefined)[]; commands: string[]; kept: string[]; panes: unknown[] } =
     Object.assign([], { envs: [], commands: [], kept: [], panes: [] })
@@ -51,6 +52,10 @@ function fakeHost(
   on('process.run', (_$, e) => {
     runs.push([...e.argv])
     runs.envs.push(e.init?.env)
+    if (python && /where\.exe$|python\.exe$/.test(e.argv[0] ?? '')) {
+      const isWhere = /where\.exe$/.test(e.argv[0] ?? '')
+      return { value: { exitCode: isWhere ? 0 : python.exitCode, stdout: isWhere ? python.where : python.stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     const isSizeQuery = e.argv.includes('-g') // sips only tells the size: no copy
     const out = isSizeQuery ? undefined : e.init?.env?.PIC_OUT ?? (/sips|mv/.test(e.argv[0] ?? '') ? e.argv.at(-1) : undefined)
     const isBig = e.argv.join(' ').includes('2560')
@@ -215,6 +220,46 @@ for (const [name, env, open] of [
     expect((await pic($, 'off')).text).toContain('are off')
     expect(await ui.find({ type: 'Button' })).toBeUndefined()
     expect((await pic($, 'on')).context?.[0]).toContain('cannot draw pictures')
+  })
+}
+
+const HERDR = { OS: 'Windows_NT', SystemRoot: 'C:\\Windows', TERM_PROGRAM: 'herdr' }
+const PYTHON = { where: 'C:\\Py\\python.exe\r\nD:\\Other\\python.exe\r\n', exitCode: 0, stdout: '{"base": 57376, "lines": [[[3, "#112233"], [1, "#445566"]], [[4, "#778899"]]]}' }
+
+// The colored runs under a laid picture: [color, text]
+const runsOf = async (ui: Awaited<ReturnType<typeof mount>>) =>
+  (await ui.findAll({ type: 'Text' })).filter(t => t.props.backgroundColor).map(t => [t.props.color, t.props.backgroundColor, t.text])
+
+test('herdr on Windows: draws the rows to lay a picture over, each of its own character, and keeps the button', async ($, on) => {
+  const host = fakeHost(on, HERDR, ['/p/a.png'], { python: PYTHON })
+  const ui = await mount($, '![one](D:/p/a.png) ![gone](D:/p/gone.png)')
+  const [first, second] = [String.fromCharCode(57376), String.fromCharCode(57377)]
+  expect(await runsOf(ui)).toEqual([
+    ['#112233', '#112233', first.repeat(3)], ['#445566', '#445566', first], ['#778899', '#778899', second.repeat(4)],
+  ])
+  expect((await ui.findAll({ type: 'Button' })).map(b => b.text)).toEqual(['▣ Open one'])
+
+  // Python is started by its full path, and the picture is an argument of its own
+  expect(host[0]).toEqual(['C:\\Windows\\System32\\where.exe', '$PATH:python.exe'])
+  expect(host[1]?.[0]).toBe('C:\\Py\\python.exe')
+  expect(slash(host[1]?.[1] ?? '')).toMatch(/\/scripts\/prepare\.py$/)
+  expect(host[1]?.slice(2)).toEqual(['D:/p/a.png', '74', '30'])
+  await mount($, 'Again ![one](D:/p/a.png)', 'm2')
+  expect(host.length).toBe(2) // made once
+
+  await pic($, 'off')
+  expect(await runsOf(ui)).toEqual([])
+})
+
+for (const [name, python] of [
+  ['no Python', { where: '', exitCode: 0, stdout: '' }],
+  ['a Python without numpy or Pillow', { ...PYTHON, exitCode: 1, stdout: '' }],
+] as const) {
+  test(`herdr on Windows with ${name}: the button alone`, async ($, on) => {
+    fakeHost(on, HERDR, ['/p/a.png'], { python })
+    const ui = await mount($, '![one](D:/p/a.png)')
+    expect(await runsOf(ui)).toEqual([])
+    expect((await ui.findAll({ type: 'Button' })).map(b => b.text)).toEqual(['▣ Open one'])
   })
 }
 
