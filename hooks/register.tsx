@@ -6,6 +6,7 @@ import type { Shot } from '../types'
 // Draws the markdown pictures of a reply, ![alt](path to an image file), under that message.
 // A click opens the picture in a full-window pane, where the other pictures of the conversation are one key away.
 // A terminal that cannot draw pictures gets a button for each instead, which opens the file in the system's image viewer.
+// herdr on Windows gets the button and the picture: scripts/follow.py lays it over rows this file draws for it.
 // /pic turns the pictures off and on for the conversation.
 //
 // The engine's Image element does the drawing (Kitty graphics). It is given bytes, not a file name, so it also works in
@@ -21,11 +22,16 @@ const MAX_PIXELS = 100_000_000 // a small file can unpack to gigabytes
 const PICTURE = /!\[([^\]\n]*)\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\n]|\([^()<>\n]*\))+?))\s*\)/g
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|bmp|webp)$/i
 const CELL = { plugin: 'engine', key: 'cellPixels' } as const
-// draw: the terminal has Kitty graphics. open: it has not, so a picture is a button that opens the file
-type Mode = 'draw' | 'open'
+// herdr: the largest picture, in cells. scripts/prepare.py takes at most 32 rows
+const LAID_COLS = 100
+const LAID_ROWS = 30
+// draw: the terminal has Kitty graphics. open: it has not, so a picture is a button that opens the file.
+// lay: as open, and in herdr on Windows the picture is also laid over the reply
+type Mode = 'draw' | 'open' | 'lay'
 const SHOWN = {
   draw: 'This terminal draws local image files: the picture appears as a preview under that message.',
   open: 'This terminal cannot draw pictures, so the person gets a button under that message that opens the file in their image viewer.',
+  lay: 'The person gets a button under that message that opens the file in their image viewer, and also sees the picture there if Python with numpy and Pillow is installed.',
 }
 // What Claude is told. Without it, replies hold no markdown pictures and there is nothing to show
 const how = (mode: Mode) =>
@@ -41,10 +47,13 @@ const ZOOM = atom({ plugin: 'answer-image', key: 'zoom' } as const, { shots: [],
 
 type Pic = { png: string; w: number; h: number }
 type Cell = { width: number; height: number } | undefined
+// The rows under a laid picture, as runs of [cells, color]. Row r is made of the character base + r, by which follow.py finds it
+type Place = { base: number; lines: [number, string][][] }
 
 let cwd = ''
 const pics = new Map<string, Promise<Pic | undefined>>()
 const retried = new Set<string>()
+const places = new Map<string, Promise<Place | undefined>>()
 
 const isWindows = async ($: EngineInterface) => (await $.env.get('OS')) === 'Windows_NT'
 
@@ -53,7 +62,8 @@ const isWindows = async ($: EngineInterface) => (await $.env.get('OS')) === 'Win
 async function modeOf($: EngineInterface): Promise<Mode | undefined> {
   if (!(await isWindows($)) && !(await $.fs.exists('/usr/bin/sips'))) return undefined
   if ((await $.env.get('TERM_PROGRAM')) === 'ghostty' || (await $.env.get('KITTY_WINDOW_ID')) !== undefined) return 'draw'
-  return (await $.env.get('SSH_CONNECTION')) ? undefined : 'open' // across ssh the file would open on the other machine
+  if (await $.env.get('SSH_CONNECTION')) return undefined // across ssh the file would open on the other machine
+  return (await isWindows($)) && (await $.env.get('TERM_PROGRAM')) === 'herdr' ? 'lay' : 'open'
 }
 
 // Makes a path absolute: drops file://, and reads a relative path from the folder the session started in
@@ -138,6 +148,29 @@ async function shrink($: EngineInterface, src: string, dir: string, dst: string,
       max = Math.floor(Math.min(max, longest || max) * 0.95 * Math.sqrt(BUDGET / size))
     }
   }
+}
+
+// Has scripts/prepare.py save the picture for follow.py and say which rows to draw. Fails without Python, numpy or Pillow.
+// where.exe looks in PATH alone: started by name, a python.exe in the project folder could run instead
+async function prepare($: EngineInterface, path: string, columns: number): Promise<Place | undefined> {
+  const where = `${(await $.env.get('SystemRoot')) ?? 'C:\\Windows'}\\System32\\where.exe`
+  const python = (await $.process.run([where, '$PATH:python.exe'])).stdout.split(/\r?\n/)[0] ?? ''
+  if (!/^[A-Za-z]:\\/.test(python)) return undefined
+  const ran = await $.process.run([python, `${$.plugin.root}/scripts/prepare.py`, path, String(columns), String(LAID_ROWS)])
+  return ran.exitCode === 0 ? JSON.parse(ran.stdout) : undefined
+}
+
+// The rows for one picture, made once per width for the same file. A failure is tried once more, as in picture()
+async function placeOf($: EngineInterface, path: string, mtimeMs: number, columns: number) {
+  const key = `${path}|${mtimeMs}|${columns}`
+  const making = places.get(key) ?? prepare($, path, columns).catch(() => undefined)
+  places.set(key, making)
+  const place = await making
+  if (!place && !retried.has(key)) {
+    retried.add(key)
+    places.delete(key)
+  }
+  return place
 }
 
 // Opens the original in the system's image viewer
@@ -271,15 +304,35 @@ export const register: Register = on => {
     const mode = found.length > 0 ? await modeOf($) : undefined
     // Reading OFF here is what redraws the message when /pic changes it
     if (!mode || (await read($, OFF))) return row
-    if (mode === 'open') {
+    if (mode !== 'draw') {
       const there = await Promise.all(found.map(s => imageAt($, s.path)))
       const files = found.filter((_, i) => there[i])
       if (files.length === 0) return row
+      const columns = Math.max(8, Math.min(LAID_COLS, (e.viewport?.columns ?? 80) - 6))
+      const laid: Place[] = []
+      for (const [i, s] of found.entries()) {
+        const stat = there[i]
+        const place = mode === 'lay' && stat ? await placeOf($, s.path, stat.mtimeMs, columns) : undefined
+        if (place) laid.push(place)
+      }
       const { Box, Button, Text } = $.ui.resolve(e)
       return (
         <Box flexDirection="column">
           {row}
           <Box flexDirection="column" marginLeft={2}>
+            {laid.map((p, i) => (
+              <Box key={`laid-${i}`} flexDirection="column" marginTop={1}>
+                {p.lines.map((runs, r) => (
+                  <Text key={`row-${r}`}>
+                    {runs.map(([cells, color], c) => (
+                      <Text key={`run-${c}`} color={color} backgroundColor={color}>
+                        {String.fromCharCode(p.base + r).repeat(cells)}
+                      </Text>
+                    ))}
+                  </Text>
+                ))}
+              </Box>
+            ))}
             {e.viewport?.isFullscreen === false ? (
               <Text dimColor>To open pictures with a click, type /tui fullscreen</Text>
             ) : (

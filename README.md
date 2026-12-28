@@ -9,14 +9,15 @@
 - **Claude Code** in a terminal. Tested with 2.1.358.
 - **macOS or Windows.** Linux is not supported yet: the mod works with tools that only macOS and Windows ship.
 
-There is nothing else to install. What you see depends on the terminal:
+There is nothing else to install, except for [herdr on Windows](#herdr-on-windows). What you see depends on the terminal:
 
 | Terminal | A picture in a reply is |
 | --- | --- |
 | [Ghostty](https://ghostty.org) and [kitty](https://sw.kovidgoyal.net/kitty/), both on macOS, and terminals that identify themselves as Ghostty and draw Kitty graphics | **Drawn** under the reply, with the full-window view |
+| [herdr](https://herdr.dev) in Windows Terminal, with Python, numpy and Pillow | **Laid over** the reply, with the button below it |
 | Windows Terminal, Apple Terminal, WezTerm, VS Code and the rest | **A button**, `[ ▣ Open … ]`, that opens it in your image viewer |
 
-There is no official Ghostty or kitty for Windows, so **on Windows expect the button**. Windows Terminal shows pictures only as Sixel, which Claude Code mods cannot send.
+There is no official Ghostty or kitty for Windows, so **on Windows expect the button**, unless you use herdr. Windows Terminal shows pictures only as Sixel, which Claude Code mods cannot send.
 
 ## Install
 
@@ -63,6 +64,18 @@ In a terminal that draws pictures, click one. The other pictures of the conversa
 
 If there is a draft in the prompt, Claude Code gives the picture a side pane or a short strip instead of the full window.
 
+### herdr on Windows
+
+In [herdr](https://herdr.dev) inside Windows Terminal, pictures also appear in the chat. This needs Python on your `PATH` with two packages:
+
+```sh
+python -m pip install numpy pillow
+```
+
+Without them you get the button alone.
+
+The mod draws a blurred stand-in under the reply, and a small helper lays the real picture over it in a window of its own that lets clicks through. The helper writes nothing to the terminal, so scrolling and dragging do not break the picture up. While you scroll fast, an edge of the stand-in can show for a moment. There is no full-window view here, and with more than one herdr window open only one shows the pictures.
+
 ### On and off
 
 | Command | What it does |
@@ -86,7 +99,7 @@ The choice belongs to the conversation. It is kept when you resume, and `/clear`
 
 ## What it can reach
 
-A mod runs with your permissions, so here is all this one does. The code is one file, [`hooks/register.tsx`](hooks/register.tsx).
+A mod runs with your permissions, so here is all this one does. The code is [`hooks/register.tsx`](hooks/register.tsx) and, for herdr on Windows only, the two Python files in [`scripts`](scripts).
 
 | Access | Why |
 | --- | --- |
@@ -94,7 +107,9 @@ A mod runs with your permissions, so here is all this one does. The code is one 
 | Reads the messages of the conversation | To step through its pictures in the full window |
 | Runs `sips`, `mkdir` and `mv` (macOS) or Windows PowerShell | To make reduced copies |
 | Runs `open` (macOS) or `Invoke-Item` (Windows) | Only when you click a button to open a picture |
-| Writes to `claude-answer-image` in your temporary folder | The reduced copies. They stay until the system cleans that folder |
+| Writes to `claude-answer-image` in your temporary folder | The reduced copies. For herdr, also a list of the paths of those pictures. They stay until the system cleans that folder |
+| herdr on Windows: runs `where.exe` and your Python | To find Python, prepare a picture and start the helper |
+| herdr on Windows: a helper that keeps running until herdr ends | Reads the text on herdr's screen and takes pictures of the Windows Terminal window, to find where the pictures go. It keeps neither. Its log holds times, cell sizes and errors |
 | Network | None |
 
 A reply can repeat text from a file or web page you do not control. So the mod passes paths to PowerShell as data and never as part of a command, starts system tools by their full path, does not touch network paths such as `\\server\share\x.png`, follows links and accepts only real image files, and skips files over 64 MB or 100 megapixels. The pictures are still decoded by macOS, Windows and your terminal, so a flaw in those decoders would apply here too.
