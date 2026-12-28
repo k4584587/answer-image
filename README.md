@@ -1,0 +1,109 @@
+# answer-image
+
+**A Claude Code mod that shows the pictures in Claude's replies right in the terminal.** When Claude shows you a render, a screenshot or a chart, you see the picture under the reply instead of only its path. Click it to see it full window.
+
+![A Claude Code reply in a terminal with two pictures drawn below the text](docs/inline.png)
+
+## What you need
+
+- **Claude Code** in a terminal. Tested with 2.1.358.
+- **[Ghostty](https://ghostty.org), [kitty](https://sw.kovidgoyal.net/kitty/)**, or a terminal that identifies itself as one of them and draws Kitty graphics. In any other terminal the mod does nothing.
+- **macOS or Windows.** Linux is not supported yet: the mod resizes pictures with tools that only macOS and Windows ship.
+
+There is nothing else to install.
+
+## Install
+
+At the prompt of Claude Code in a terminal:
+
+```
+/plugin install answer-image --marketplace k4584587/answer-image
+```
+
+Answer `y` to add the marketplace, then pick a scope. Or from a shell:
+
+```sh
+claude plugin install answer-image --marketplace k4584587/answer-image
+```
+
+Start a new conversation afterwards. Claude is told how to show pictures when a conversation starts, so one that is already open does not know yet.
+
+To update:
+
+```sh
+claude plugin marketplace update answer-image
+claude plugin update answer-image@answer-image
+```
+
+To remove it: `claude plugin uninstall answer-image@answer-image`
+
+## Use
+
+Ask for something with a picture in it, for example `Show me ~/Pictures/example.png`. Claude writes it as a markdown image, `![alt](path)`, and the mod draws it below the message.
+
+### Full window
+
+Click a picture. The other pictures of the conversation are one key away.
+
+![One picture filling the terminal window, with buttons below it](docs/pane.png)
+
+| Key | Action |
+| --- | --- |
+| `1` | Open the original in your image viewer |
+| `2` / `3` | Previous / next picture of the conversation |
+| Esc, or click the picture | Close |
+
+Clicks need Claude Code's fullscreen layout (`/tui fullscreen`). If there is a draft in the prompt, Claude Code gives the picture a side pane or a short strip instead of the full window.
+
+### On and off
+
+| Command | What it does |
+| --- | --- |
+| `/pic off` | Hides the pictures of this conversation and tells Claude to give plain paths |
+| `/pic on` | Shows them again |
+| `/pic` | Switches between the two |
+
+The choice belongs to the conversation. It is kept when you resume, and `/clear` turns pictures on again.
+
+`/pic off` hides pictures at once, even while Claude is working. Claude itself hears about it when that turn ends.
+
+## Good to know
+
+- PNG, JPG, GIF (as a still) and BMP work. WebP works on macOS only.
+- Paths can be absolute or relative to the folder the session started in, and can hold spaces, parentheses and non-Latin characters.
+- One reply holds 2 MiB of pictures, a limit of Claude Code. Pictures are reduced to 720 pixels to fit, and those that do not fit are left out.
+- A photo stored on its side may be drawn on its side.
+- The mod adds a short paragraph to Claude's system prompt, so that Claude knows it can show pictures.
+- If you see only the alt text where the picture should be, the terminal was slow to answer when Claude Code started. Restart Claude Code to get pictures again.
+
+## What it can reach
+
+A mod runs with your permissions, so here is all this one does. The code is one file, [`hooks/register.tsx`](hooks/register.tsx).
+
+| Access | Why |
+| --- | --- |
+| Reads the image files a reply names | To draw them. Nothing is sent to Claude |
+| Reads the messages of the conversation | To step through its pictures in the full window |
+| Runs `sips`, `mkdir` and `mv` (macOS) or Windows PowerShell | To make reduced copies |
+| Runs `open` (macOS) or `Invoke-Item` (Windows) | Only when you choose *Open original* |
+| Writes to `claude-answer-image` in your temporary folder | The reduced copies. They stay until the system cleans that folder |
+| Network | None |
+
+A reply can repeat text from a file or web page you do not control. So the mod passes paths to PowerShell as data and never as part of a command, starts system tools by their full path, does not touch network paths such as `\\server\share\x.png`, follows links and accepts only real image files, and skips files over 64 MB or 100 megapixels. The pictures are still decoded by macOS, Windows and your terminal, so a flaw in those decoders would apply here too.
+
+## Develop
+
+```sh
+git clone https://github.com/k4584587/answer-image
+claude --plugin-dir ./answer-image      # try it
+claude plugin test ./answer-image       # run the tests
+claude plugin validate ./answer-image   # check what the engine would refuse
+```
+
+## Credits
+
+The full-window view was inspired by [inline-image-preview](https://github.com/jeanfbrito/inline-image-preview) by Jean Brito. That mod also draws pictures as colored blocks in terminals without Kitty graphics, so have a look at it if yours is one of them.
+
+## License
+
+[MIT](LICENSE)

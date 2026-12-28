@@ -1,0 +1,11 @@
+{
+  "name": "answer-image",
+  "version": "1.0.0",
+  "description": "Shows the pictures in Claude's replies right in the terminal. Click one to see it full window, /pic to turn them off.",
+  "author": { "name": "k4584587", "url": "https://github.com/k4584587" },
+  "homepage": "https://github.com/k4584587/answer-image",
+  "repository": "https://github.com/k4584587/answer-image",
+  "license": "MIT",
+  "keywords": ["image", "preview", "terminal", "ghostty", "kitty"],
+  "types": "./types/index.d.ts"
+}

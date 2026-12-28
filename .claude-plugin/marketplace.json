@@ -1,0 +1,6 @@
+{
+  "name": "answer-image",
+  "owner": { "name": "k4584587" },
+  "description": "Shows the pictures in Claude's replies right in the terminal.",
+  "plugins": [{ "name": "answer-image", "source": "./" }]
+}
