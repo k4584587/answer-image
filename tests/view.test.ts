@@ -90,9 +90,9 @@ function fakeHost(
 const pic = ($: Engine, args = '') =>
   $.command.run({ command: 'pic', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 80 } })
 
-const mount = ($: Engine, text: string, requestId = 'm1') =>
+const mount = ($: Engine, text: string, requestId = 'm1', viewport?: { columns: number; rows: number; isFullscreen: boolean }) =>
   $.ui.mount({
-    plugin: 'answer-image', surface: 'terminal', component: 'AssistantMessage', requestId,
+    plugin: 'answer-image', surface: 'terminal', component: 'AssistantMessage', requestId, viewport,
     props: { text, isFirstOfReply: true },
   })
 
@@ -195,8 +195,38 @@ test('tells Claude nothing in a session without a screen (claude -p)', async ($,
   expect((await $.prompt.compose({ ...FACTS, surfaces: [], traits: ['print'] })).sections.map(s => s.id)).toEqual(['intro'])
 })
 
+for (const [name, env, open] of [
+  ['Windows Terminal', { OS: 'Windows_NT', SystemRoot: 'C:\\Windows' }, 'Invoke-Item -LiteralPath $env:PIC_IN'],
+  ['Apple Terminal', { TERM_PROGRAM: 'Apple_Terminal' }, 'D:/p/a.png'],
+] as const) {
+  test(`${name}, which cannot draw pictures, gets a button that opens the file, and Claude knows`, async ($, on) => {
+    const host = fakeHost(on, env, ['/p/a.png'])
+    await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+    expect(host.commands).toEqual(['pic'])
+    expect((await sectionsOf($))[1]?.text).toContain('cannot draw pictures')
+    const ui = await mount($, '![one](D:/p/a.png) ![gone](D:/p/gone.png)')
+    expect(await ui.find({ type: 'Image' })).toBeUndefined()
+    expect((await ui.findAll({ type: 'Button' })).map(b => b.text)).toEqual(['▣ Open one'])
+    expect(host.length).toBe(0) // nothing runs until the click
+    await ui.press({ key: 'open-0' })
+    expect(host.length).toBe(1)
+    expect(host[0]?.at(-1)).toBe(open)
+
+    expect((await pic($, 'off')).text).toContain('are off')
+    expect(await ui.find({ type: 'Button' })).toBeUndefined()
+    expect((await pic($, 'on')).context?.[0]).toContain('cannot draw pictures')
+  })
+}
+
+test('outside the fullscreen layout, where clicks do not arrive, says how to get them', async ($, on) => {
+  fakeHost(on, { TERM_PROGRAM: 'Apple_Terminal' }, ['/p/a.png'])
+  const ui = await mount($, '![one](/p/a.png)', 'm1', { columns: 80, rows: 24, isFullscreen: false })
+  expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'To open pictures with a click, type /tui fullscreen' })).toBeDefined()
+})
+
 for (const [where, env, hasSips] of [
-  ['a terminal without Kitty graphics', { TERM_PROGRAM: 'Apple_Terminal' }, true],
+  ['a terminal without Kitty graphics across ssh', { TERM_PROGRAM: 'Apple_Terminal', SSH_CONNECTION: '1' }, true],
   ['a system without an image tool (Linux)', { TERM_PROGRAM: 'ghostty' }, false],
 ] as const) {
   test(`does nothing in ${where}`, async ($, on) => {

@@ -1,16 +1,22 @@
 # answer-image
 
-**A Claude Code mod that shows the pictures in Claude's replies right in the terminal.** When Claude shows you a render, a screenshot or a chart, you see the picture under the reply instead of only its path. Click it to see it full window.
+**A Claude Code mod that shows the pictures in Claude's replies right in the terminal.** When Claude shows you a render, a screenshot or a chart, you see the picture under the reply instead of only its path. Click it to see it full window. In a terminal that cannot draw pictures, such as Windows Terminal, you get a button that opens each one in your image viewer.
 
 ![A Claude Code reply in a terminal with two pictures drawn below the text](docs/inline.png)
 
 ## What you need
 
 - **Claude Code** in a terminal. Tested with 2.1.358.
-- **[Ghostty](https://ghostty.org), [kitty](https://sw.kovidgoyal.net/kitty/)**, or a terminal that identifies itself as one of them and draws Kitty graphics. In any other terminal the mod does nothing.
-- **macOS or Windows.** Linux is not supported yet: the mod resizes pictures with tools that only macOS and Windows ship.
+- **macOS or Windows.** Linux is not supported yet: the mod works with tools that only macOS and Windows ship.
 
-There is nothing else to install.
+There is nothing else to install. What you see depends on the terminal:
+
+| Terminal | A picture in a reply is |
+| --- | --- |
+| [Ghostty](https://ghostty.org) and [kitty](https://sw.kovidgoyal.net/kitty/), both on macOS, and terminals that identify themselves as Ghostty and draw Kitty graphics | **Drawn** under the reply, with the full-window view |
+| Windows Terminal, Apple Terminal, WezTerm, VS Code and the rest | **A button**, `[ ▣ Open … ]`, that opens it in your image viewer |
+
+There is no official Ghostty or kitty for Windows, so **on Windows expect the button**. Windows Terminal shows pictures only as Sixel, which Claude Code mods cannot send.
 
 ## Install
 
@@ -26,7 +32,7 @@ Answer `y` to add the marketplace, then pick a scope. Or from a shell:
 claude plugin install answer-image --marketplace k4584587/answer-image
 ```
 
-Start a new conversation afterwards. Claude is told how to show pictures when a conversation starts, so one that is already open does not know yet.
+Then start a new conversation, or type `/pic on` in the open one. Claude is told how to show pictures when a conversation starts, so one that is already open does not know until you do.
 
 To update:
 
@@ -39,11 +45,13 @@ To remove it: `claude plugin uninstall answer-image@answer-image`
 
 ## Use
 
-Ask for something with a picture in it, for example `Show me ~/Pictures/example.png`. Claude writes it as a markdown image, `![alt](path)`, and the mod draws it below the message.
+Ask for something with a picture in it, for example `Show me ~/Pictures/example.png`. Claude writes it as a markdown image, `![alt](path)`, and the mod shows it below the message.
+
+Clicks, on a picture or on a button, need Claude Code's fullscreen layout: type `/tui fullscreen`.
 
 ### Full window
 
-Click a picture. The other pictures of the conversation are one key away.
+In a terminal that draws pictures, click one. The other pictures of the conversation are one key away.
 
 ![One picture filling the terminal window, with buttons below it](docs/pane.png)
 
@@ -53,7 +61,7 @@ Click a picture. The other pictures of the conversation are one key away.
 | `2` / `3` | Previous / next picture of the conversation |
 | Esc, or click the picture | Close |
 
-Clicks need Claude Code's fullscreen layout (`/tui fullscreen`). If there is a draft in the prompt, Claude Code gives the picture a side pane or a short strip instead of the full window.
+If there is a draft in the prompt, Claude Code gives the picture a side pane or a short strip instead of the full window.
 
 ### On and off
 
@@ -85,7 +93,7 @@ A mod runs with your permissions, so here is all this one does. The code is one 
 | Reads the image files a reply names | To draw them. Nothing is sent to Claude |
 | Reads the messages of the conversation | To step through its pictures in the full window |
 | Runs `sips`, `mkdir` and `mv` (macOS) or Windows PowerShell | To make reduced copies |
-| Runs `open` (macOS) or `Invoke-Item` (Windows) | Only when you choose *Open original* |
+| Runs `open` (macOS) or `Invoke-Item` (Windows) | Only when you click a button to open a picture |
 | Writes to `claude-answer-image` in your temporary folder | The reduced copies. They stay until the system cleans that folder |
 | Network | None |
 

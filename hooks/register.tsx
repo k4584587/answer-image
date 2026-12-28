@@ -5,6 +5,7 @@ import type { Shot } from '../types'
 
 // Draws the markdown pictures of a reply, ![alt](path to an image file), under that message.
 // A click opens the picture in a full-window pane, where the other pictures of the conversation are one key away.
+// A terminal that cannot draw pictures gets a button for each instead, which opens the file in the system's image viewer.
 // /pic turns the pictures off and on for the conversation.
 //
 // The engine's Image element does the drawing (Kitty graphics). It is given bytes, not a file name, so it also works in
@@ -20,18 +21,18 @@ const MAX_PIXELS = 100_000_000 // a small file can unpack to gigabytes
 const PICTURE = /!\[([^\]\n]*)\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\n]|\([^()<>\n]*\))+?))\s*\)/g
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|bmp|webp)$/i
 const CELL = { plugin: 'engine', key: 'cellPixels' } as const
-// What Claude is told. Without it, replies hold no markdown pictures and there is nothing to draw
-const HOW =
-  'When there is a picture the person should look at (a render, a screenshot, a generated or edited image), show it by putting a markdown image on a line of its own in the reply: ![short description](absolute path of the file). The picture is drawn as a preview under that message. It works for PNG, JPG, GIF and BMP files that exist on this computer, at most 3 in one reply. Write the path plainly: not in backticks or a code block, and not URL-encoded.'
-const HINT = {
-  id: 'answer-image:pictures',
-  scope: 'session',
-  text: `# Pictures in replies\nThis terminal draws local image files. ${HOW}`,
-} as const
+// draw: the terminal has Kitty graphics. open: it has not, so a picture is a button that opens the file
+type Mode = 'draw' | 'open'
+const SHOWN = {
+  draw: 'This terminal draws local image files: the picture appears as a preview under that message.',
+  open: 'This terminal cannot draw pictures, so the person gets a button under that message that opens the file in their image viewer.',
+}
+// What Claude is told. Without it, replies hold no markdown pictures and there is nothing to show
+const how = (mode: Mode) =>
+  `When there is a picture the person should look at (a render, a screenshot, a generated or edited image), show it by putting a markdown image on a line of its own in the reply: ![short description](absolute path of the file). ${SHOWN[mode]} It works for PNG, JPG, GIF and BMP files that exist on this computer, at most 3 in one reply. Write the path plainly: not in backticks or a code block, and not URL-encoded.`
 // Told to Claude alone when /pic is used, because the system prompt cannot change in the middle of a conversation
 const OFF_NOTE =
   'The person turned picture previews off for this conversation (/pic). Do not put markdown images in replies; give an image file as its plain path.'
-const ON_NOTE = `The person turned picture previews on for this conversation (/pic). ${HOW}`
 const COMMAND = 'pic'
 // Whether pictures are off. Kept with the transcript: a resumed conversation keeps it, /clear turns pictures on again
 const OFF = atom({ plugin: 'answer-image', key: 'isOff' } as const, false)
@@ -47,11 +48,13 @@ const retried = new Set<string>()
 
 const isWindows = async ($: EngineInterface) => (await $.env.get('OS')) === 'Windows_NT'
 
-// Only where the terminal has Kitty graphics (elsewhere Image is just its alt text) and the system has a tool to resize with.
-// ponytail: no Linux, it ships no image tool. Add one here and in shrink() to support it
-const canDraw = async ($: EngineInterface) =>
-  ((await $.env.get('TERM_PROGRAM')) === 'ghostty' || (await $.env.get('KITTY_WINDOW_ID')) !== undefined) &&
-  ((await isWindows($)) || (await $.fs.exists('/usr/bin/sips')))
+// How pictures are shown here; undefined when they are not.
+// ponytail: no Linux, it ships no image tool. Add one here, in shrink() and in openFile() to support it
+async function modeOf($: EngineInterface): Promise<Mode | undefined> {
+  if (!(await isWindows($)) && !(await $.fs.exists('/usr/bin/sips'))) return undefined
+  if ((await $.env.get('TERM_PROGRAM')) === 'ghostty' || (await $.env.get('KITTY_WINDOW_ID')) !== undefined) return 'draw'
+  return (await $.env.get('SSH_CONNECTION')) ? undefined : 'open' // across ssh the file would open on the other machine
+}
 
 // Makes a path absolute: drops file://, and reads a relative path from the folder the session started in
 function absolute(raw: string) {
@@ -224,7 +227,7 @@ const step = async ($: EngineInterface, by: number) =>
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
-    if (await canDraw($)) {
+    if (await modeOf($)) {
       await $.command.register({
         name: COMMAND,
         description: 'Turn the pictures in replies on or off, for this conversation',
@@ -245,23 +248,47 @@ export const register: Register = on => {
     const isOff = await update($, OFF, was => (want === 'off' ? true : want === 'on' ? false : !was), { lasts: 'transcript' })
     return isOff
       ? { text: 'Reply pictures are off for this conversation. To turn them on: /pic on', isTextDisplayOnly: true, context: [OFF_NOTE] }
-      : { text: 'Reply pictures are on', isTextDisplayOnly: true, context: [ON_NOTE] }
+      : {
+          text: 'Reply pictures are on',
+          isTextDisplayOnly: true,
+          context: [`The person turned picture previews on for this conversation (/pic). ${how((await modeOf($)) ?? 'draw')}`],
+        }
   })
 
   // Only for a conversation with a person in a terminal. One that already started keeps its system prompt
   on('prompt.compose', async ($, e, next) => {
     const prompt = await next(e)
     const isChat = e.surfaces.includes('terminal') && !e.traits.includes('print') && !e.traits.includes('bare')
-    if (!isChat || !(await canDraw($)) || (await read($, OFF))) return prompt
-    return { sections: [...prompt.sections, HINT] }
+    const mode = isChat ? await modeOf($) : undefined
+    if (!mode || (await read($, OFF))) return prompt
+    return { sections: [...prompt.sections, { id: 'answer-image:pictures', scope: 'session', text: `# Pictures in replies\n${how(mode)}` }] }
   })
 
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     const row = await next(e)
     if (e.surface !== 'terminal') return row
     const found = picturesIn(e.props.text)
+    const mode = found.length > 0 ? await modeOf($) : undefined
     // Reading OFF here is what redraws the message when /pic changes it
-    if (found.length === 0 || !(await canDraw($)) || (await read($, OFF))) return row
+    if (!mode || (await read($, OFF))) return row
+    if (mode === 'open') {
+      const there = await Promise.all(found.map(s => imageAt($, s.path)))
+      const files = found.filter((_, i) => there[i])
+      if (files.length === 0) return row
+      const { Box, Button, Text } = $.ui.resolve(e)
+      return (
+        <Box flexDirection="column">
+          {row}
+          <Box flexDirection="column" marginLeft={2}>
+            {e.viewport?.isFullscreen === false ? (
+              <Text dimColor>To open pictures with a click, type /tui fullscreen</Text>
+            ) : (
+              files.map((s, i) => <Button key={`open-${i}`} onPress={() => openFile($, s.path)}>{`▣ Open ${s.alt}`}</Button>)
+            )}
+          </Box>
+        </Box>
+      )
+    }
     const cell = (await $.state.get(CELL)).value
     const maxCols = Math.max(8, Math.min(MAX_COLS, (e.viewport?.columns ?? 80) - 4))
     const shown: { shot: Shot; png: string; columns: number; rows: number }[] = []
