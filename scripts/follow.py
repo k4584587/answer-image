@@ -1,15 +1,18 @@
 """follow.py: lays the pictures over their marker rows in the herdr window, as click-through windows just above it.
 Nothing is written to the terminal: two writers on one screen break each other's escape codes. One runs at a time.
-Ends when herdr does. Log and process id: %TEMP%/claude-answer-image/herdr/follow.log"""
+Ends when herdr does. Log and process id: %TEMP%/claude-answer-image/laid/follow.log"""
 import ctypes, json, os, time, traceback
 from ctypes import wintypes as w
 import numpy as np
 from PIL import Image
 
 QUIET = 0.004  # seconds without a change: herdr sends one screen in several pieces
-FIRST, ROWS, SLOTS = 0xE000, 32, 192  # the marker characters, as prepare.py gives them out: ROWS for each picture
-LAST = FIRST + ROWS * SLOTS
-folder = os.path.join(os.environ['TEMP'], 'claude-answer-image', 'herdr')
+# The marker characters, all private-use. The first cell of a row says which row of its picture it is, the others which picture
+ROW, NUMBER, END = 0xE000, 0xE020, 0xF900
+KEPT = 32  # pictures held in memory
+DARK = 12  # red, green and blue of an empty terminal, and of what prepare.py puts under a clear picture
+TERMINAL = 'CASCADIA_HOSTING_WINDOW_CLASS'  # the windows of Windows Terminal
+folder = os.path.join(os.environ['TEMP'], 'claude-answer-image', 'laid')
 k = ctypes.WinDLL('kernel32', use_last_error=True)
 u = ctypes.WinDLL('user32', use_last_error=True)
 g = ctypes.WinDLL('gdi32')
@@ -31,10 +34,10 @@ k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWOR
 k.GetConsoleScreenBufferInfo.argtypes = [w.HANDLE, w.LPVOID]
 k.ReadConsoleOutputW.argtypes = [w.HANDLE, w.LPVOID, w._COORD, w._COORD, w.LPVOID]
 k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
-u.CreateWindowExW.restype = u.GetWindow.restype = u.FindWindowExW.restype = w.HWND
+u.CreateWindowExW.restype = u.GetWindow.restype = u.GetAncestor.restype = k.GetConsoleWindow.restype = w.HWND
 u.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD] + [ctypes.c_int] * 4 + [w.HWND, w.HMENU, w.HINSTANCE, w.LPVOID]
-u.FindWindowExW.argtypes = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]
-u.GetWindow.argtypes = [w.HWND, w.UINT]
+u.GetWindow.argtypes = u.GetAncestor.argtypes = [w.HWND, w.UINT]
+u.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
 u.SetWindowPos.argtypes = [w.HWND, w.HWND] + [ctypes.c_int] * 4 + [w.UINT]
 u.ShowWindow.argtypes = [w.HWND, ctypes.c_int]
 u.DestroyWindow.argtypes = [w.HWND]
@@ -63,14 +66,25 @@ def herdrs():
     k.CloseHandle(snap)
     return pids
 
+def terminal():
+    """The window of the terminal that shows the console this process is attached to: it owns the console's hidden one"""
+    return u.GetAncestor(k.GetConsoleWindow(), 3)
+
+def attached(pid):
+    """Attaches to the console of a herdr. None: it has none (the server). Else whether Windows Terminal shows it"""
+    k.FreeConsole()
+    if not k.AttachConsole(pid) or not k.GetConsoleWindow(): return None
+    name = ctypes.create_unicode_buffer(40)
+    u.GetClassNameW(terminal(), name, 40)
+    return name.value == TERMINAL
+
 def attach():
     """The herdr window's process. Waits for one while only the server runs, since closing the window leaves
     the conversations open. None when herdr has ended"""
     while True:
         pids = herdrs()
         for pid in pids:
-            k.FreeConsole()
-            if k.AttachConsole(pid): return k.OpenProcess(0x00100000, False, pid)  # the server has no console
+            if attached(pid): return k.OpenProcess(0x00100000, False, pid)
         if not pids: return None
         time.sleep(1)
 
@@ -91,80 +105,91 @@ class Canvas:
         self.bitmap = g.CreateDIBSection(self.dc, ctypes.byref(head), 0, ctypes.byref(bits), None, 0)
         self.old = g.SelectObject(self.dc, self.bitmap)
         self.pixels = np.ctypeslib.as_array(ctypes.cast(bits, ctypes.POINTER(ctypes.c_ubyte)), (height, width, 4))
-    def free(self):
+    def __del__(self):
         g.SelectObject(self.dc, self.old); g.DeleteObject(self.bitmap); g.DeleteDC(self.dc)
 
-pictures = {}
-def picture(slot):
-    path = os.path.join(folder, '%d.json' % slot)
+pictures = {}  # the one used longest ago first
+def picture(number):
+    path = os.path.join(folder, '%d.json' % number)
     try: stamp = os.path.getmtime(path)
-    except OSError: return None
-    if slot not in pictures or pictures[slot]['stamp'] != stamp:
+    except OSError: return pictures.get(number)
+    p = pictures.pop(number, None)
+    if not p or p['stamp'] != stamp:
         with open(path) as f: p = json.load(f)
-        p['blur'] = [[tuple(bytes.fromhex(c[1:])) for n, c in runs for _ in range(n)] for runs in p['lines']]
+        p['blur'] = np.array([[list(bytes.fromhex(c[1:])) for n, c in runs for _ in range(n)] for runs in p['lines']], np.int16)
         p['stamp'], p['canvas'], p['cell'] = stamp, None, None
-        pictures[slot] = p
-    return pictures[slot]
+    pictures[number] = p
+    if len(pictures) > KEPT: del pictures[next(iter(pictures))]
+    return p
 
-def canvas(slot, cell):
-    p = picture(slot)
+def canvas(number, cell):
+    p = picture(number)
     if p['cell'] != cell:
-        if p['canvas']: p['canvas'].free()
         size = (p['columns'] * cell[0], len(p['lines']) * cell[1])
         p['canvas'], p['cell'] = Canvas(*size), cell
-        im = np.array(Image.open(os.path.join(folder, '%d.png' % slot)).resize(size, Image.LANCZOS))
+        im = np.array(Image.open(os.path.join(folder, '%d.png' % number)).resize(size, Image.LANCZOS))
         p['canvas'].pixels[:, :, :3], p['canvas'].pixels[:, :, 3] = im[:, :, ::-1], 255
     return p['canvas']
 
 def segments(chars):
-    """Pieces of pictures on the screen: [row, column, slot, first line, lines], rows and columns from 0"""
+    """Pieces of pictures on the screen: [row, column, number, first line, lines], rows and columns from 0"""
     found, cols = [], chars.shape[1]
-    mine = (chars >= FIRST) & (chars < LAST)
-    for y in np.flatnonzero(mine.sum(axis=1) >= 8).tolist():
-        line, x = chars[y].tolist(), 0
-        while x < cols:
-            c, start = line[x], x
-            while x < cols and line[x] == c: x += 1
-            if not FIRST <= c < LAST: continue
-            slot, n = divmod(c - FIRST, ROWS)
-            p = picture(slot)
-            if not p or p['columns'] != x - start or n >= len(p['lines']): continue
-            for s in found:
-                if s[1:3] == [start, slot] and s[0] + s[4] == y and s[3] + s[4] == n: s[4] += 1; break
-            else: found.append([y, start, slot, n, 1])
+    for y, x in np.argwhere((chars[:, :-1] >= ROW) & (chars[:, :-1] < NUMBER)).tolist():
+        n, number = int(chars[y, x]) - ROW, int(chars[y, x + 1]) - NUMBER
+        p = picture(number) if 0 <= number < END - NUMBER else None
+        if not p or n >= len(p['lines']) or x + p['columns'] > cols: continue
+        if (chars[y, x + 1:x + p['columns']] != chars[y, x + 1]).any(): continue
+        for s in found:
+            if s[1:3] == [x, number] and s[0] + s[4] == y and s[3] + s[4] == n: s[4] += 1; break
+        else: found.append([y, x, number, n, 1])
     return found
 
-def locate(hwnd, shape, segs, known):
+def edges(colors):
+    """Up to 60 cells that tell where a piece of a picture is, as (row, column, color): those with a neighbor of another
+    color, the outermost ones among them. Around the piece the terminal is taken to be dark"""
+    p = np.pad(colors, ((1, 1), (1, 1), (0, 0)), constant_values=DARK)
+    around = p[:-2, 1:-1], p[2:, 1:-1], p[1:-1, :-2], p[1:-1, 2:]
+    cells = np.argwhere(np.any([(abs(colors - a) > 8).any(axis=2) for a in around], axis=0))
+    if not len(cells): return []
+    outer = [f(cells[:, i]) for f in (np.argmin, np.argmax) for i in (0, 1)]
+    return [(y, x, colors[y, x]) for y, x in cells[[*outer, *np.random.default_rng(0).permutation(len(cells))[:56]]].tolist()]
+
+def locate(hwnd, basis, segs, known):
     """Finds the size and place of the text cells inside the window by the known colors of the marker cells.
     With a place already known, only tells whether the markers are still seen there (another tab may be in front)"""
+    width, height, (rows, cols) = basis
     r = w.RECT(); u.GetWindowRect(hwnd, ctypes.byref(r))
-    width, height, (rows, cols) = r.right - r.left, r.bottom - r.top, shape
-    if width < 100 or height < 100: return None
+    if (r.right - r.left, r.bottom - r.top) != (width, height) or min(width, height) < 100: return None  # just resized
+    at = [(y + i, x + c, color) for y, x, number, n, count in segs for i, c, color in edges(picture(number)['blur'][n:n + count])]
+    if not at: return None  # as dark as the terminal: the rows look like the picture by themselves
     shot = Canvas(width, height)
     u.PrintWindow(hwnd, shot.dc, 2)
-    img = shot.pixels[:, :, 2::-1].astype(int)
-    shot.free()
-    at = [(y + i, x + c, picture(slot)['blur'][n + i][c]) for y, x, slot, n, count in segs
-          for i in range(0, count, max(1, count // 8)) for c in range(0, picture(slot)['columns'], 4)]
-    y, x, want = np.array([a[0] for a in at]), np.array([a[1] for a in at]), np.array([a[2] for a in at])
+    img = shot.pixels[:, :, 2::-1].astype(np.int16)
 
-    def score(ox, oy, cw, ch):
-        total = 0
-        for dy, dx in ((0, 0), (ch - 1, cw - 1)):  # opposite corners of the cell: only the exact place fits both
-            total += (abs(img[oy + y * ch + dy, ox + x * cw + dx] - want).max(axis=1) <= 8).mean() / 2
-            if total < 0.3: break
-        return total
+    def fit(ox, oy, cw, ch, across=1, down=1):
+        """How many of the cells have their color, from 0 to 1, for each place from ox, oy on"""
+        seen = np.zeros((down, across), int)
+        for y, x, want in at:
+            for py, px in ((oy + y * ch, ox + x * cw), (oy + y * ch + ch - 1, ox + x * cw + cw - 1)):  # opposite corners
+                seen += (abs(img[py:py + down, px:px + across] - want) <= 8).all(axis=2)
+        return seen / (2 * len(at))
 
-    if known: return known if score(*known) > 0.5 else None  # part of it may be selected or covered
-    best = max(((score(ox, oy, cw, ch), (ox, oy, cw, ch))
-                for cw in range(max(4, (width - 70) // (cols + 1)), width // cols + 1)
-                for ch in range(max(8, (height - 90) // (rows + 1)), height // rows + 1)
-                for oy in range(0, min(100, height - rows * ch + 1))
-                for ox in range(0, min(40, width - cols * cw + 1))), default=(0, None))
-    return best[1] if best[0] > 0.85 else None
+    if not known:
+        # Smaller cells also fit inside a picture of one color, so the largest that fit are the right ones. And when more
+        # than one place fits, as for a picture that looks like its surroundings, none is taken
+        best = 0.85
+        for cw in range(width // cols, max(4, (width - 70) // (cols + 1)) - 1, -1):
+            for ch in range(height // rows, max(8, (height - 90) // (rows + 1)) - 1, -1):
+                seen = fit(0, 0, cw, ch, min(40, width - cols * cw + 1), min(100, height - rows * ch + 1))
+                if seen.max() > best:
+                    best, spots = seen.max(), np.argwhere(seen == seen.max()).tolist()
+                    known = (spots[0][1], spots[0][0], cw, ch) if len(spots) == 1 else None
+    # Dark cells look the same in any tab. Of the others, some may be selected or covered
+    at = [a for a in at if abs(a[2] - DARK).max() > 8]
+    return known if known and fit(*known) > 0.5 else None
 
 def main():
-    mutex = k.CreateMutexW(None, False, 'claude-answer-image')
+    mutex = k.CreateMutexW(None, False, 'claude-answer-image-laid')
     if ctypes.get_last_error() == 183: return
     u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     ctypes.WinDLL('winmm').timeBeginPeriod(1)
@@ -179,7 +204,7 @@ def main():
 
 def follow(herdr):
     h = k.CreateFileW('CONOUT$', 0xC0000000, 3, None, 3, 0, None)
-    overlays, shown, home, place, known, basis, places, was_away = [], [], None, None, None, None, {}, False
+    overlays, shown, home, place, known, basis, places, was_away = [], [], terminal(), None, None, None, {}, False
     named, renamed, moved, check = '', 0, 0, 0
     last, changed, segs, state, msg = None, 0, [], None, w.MSG()
 
@@ -196,8 +221,8 @@ def follow(herdr):
 
         # Where the window is, and whether the markers are still seen in it
         r, title = w.RECT(), ctypes.create_unicode_buffer(200)
-        away = bool(home and u.IsIconic(home))
-        if home and not away:
+        away = bool(u.IsIconic(home))
+        if not away:
             u.GetWindowRect(home, ctypes.byref(r)); u.GetWindowTextW(home, title, 200)
             size = (r.right - r.left, r.bottom - r.top, chars.shape)
             if size != basis: basis, place, known, check = size, None, places.get(size), 0
@@ -205,19 +230,12 @@ def follow(herdr):
             if title.value != named: named, renamed, check = title.value, t, 0  # likely another tab
         was_away = away
         if segs and not away and t > check and t - moved > (0.1 if place else 0):
-            found, win = None, None
-            if known: found = locate(home, chars.shape, segs, known)
-            while not known and not found:
-                win = u.FindWindowExW(None, win, 'CASCADIA_HOSTING_WINDOW_CLASS', None)
-                if not win: break
-                if u.IsWindowVisible(win) and not u.IsIconic(win): found = locate(win, chars.shape, segs, None)
+            home = terminal()  # the tab may have been moved to another window
+            found = locate(home, basis, segs, known)
             now, t = screen(h), time.perf_counter()
             if now is not None and segments(now) == segs:  # else it moved while being looked at: look again
                 if found and not known:
-                    home, known = win, found
-                    u.GetWindowRect(home, ctypes.byref(r))
-                    basis = (r.right - r.left, r.bottom - r.top, chars.shape)
-                    places[basis] = found
+                    known = places[basis] = found
                     log('cells at %s' % (found,))
                 place, check = found, t + (0.2 if t - renamed < 1 else 1)
 

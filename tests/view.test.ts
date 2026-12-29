@@ -224,18 +224,17 @@ for (const [name, env, open] of [
 }
 
 const HERDR = { OS: 'Windows_NT', SystemRoot: 'C:\\Windows', TERM_PROGRAM: 'herdr' }
-const PYTHON = { where: 'C:\\Py\\python.exe\r\nD:\\Other\\python.exe\r\n', exitCode: 0, stdout: '{"base": 57376, "lines": [[[3, "#112233"], [1, "#445566"]], [[4, "#778899"]]]}' }
+const PYTHON = { where: 'C:\\Py\\python.exe\r\nD:\\Other\\python.exe\r\n', exitCode: 0, stdout: '[[["\\ue000\\ue021\\ue021", "#112233"], ["\\ue021", "#445566"]], [["\\ue001\\ue021\\ue021\\ue021", "#778899"]]]' }
 
 // The colored runs under a laid picture: [color, text]
 const runsOf = async (ui: Awaited<ReturnType<typeof mount>>) =>
   (await ui.findAll({ type: 'Text' })).filter(t => t.props.backgroundColor).map(t => [t.props.color, t.props.backgroundColor, t.text])
 
-test('herdr on Windows: draws the rows to lay a picture over, each of its own character, and keeps the button', async ($, on) => {
+test('herdr on Windows: draws the rows to lay a picture over, as prepare.py gives them, and keeps the button', async ($, on) => {
   const host = fakeHost(on, HERDR, ['/p/a.png'], { python: PYTHON })
   const ui = await mount($, '![one](D:/p/a.png) ![gone](D:/p/gone.png)')
-  const [first, second] = [String.fromCharCode(57376), String.fromCharCode(57377)]
   expect(await runsOf(ui)).toEqual([
-    ['#112233', '#112233', first.repeat(3)], ['#445566', '#445566', first], ['#778899', '#778899', second.repeat(4)],
+    ['#112233', '#112233', '\ue000\ue021\ue021'], ['#445566', '#445566', '\ue021'], ['#778899', '#778899', '\ue001\ue021\ue021\ue021'],
   ])
   expect((await ui.findAll({ type: 'Button' })).map(b => b.text)).toEqual(['▣ Open one'])
 
@@ -243,7 +242,7 @@ test('herdr on Windows: draws the rows to lay a picture over, each of its own ch
   expect(host[0]).toEqual(['C:\\Windows\\System32\\where.exe', '$PATH:python.exe'])
   expect(host[1]?.[0]).toBe('C:\\Py\\python.exe')
   expect(slash(host[1]?.[1] ?? '')).toMatch(/\/scripts\/prepare\.py$/)
-  expect(host[1]?.slice(2)).toEqual(['D:/p/a.png', '74', '30'])
+  expect(host[1]?.slice(2)).toEqual(['D:/p/a.png', '70', '30']) // 80 columns less the margins, down to a step of ten
   await mount($, 'Again ![one](D:/p/a.png)', 'm2')
   expect(host.length).toBe(2) // made once
 
@@ -253,7 +252,7 @@ test('herdr on Windows: draws the rows to lay a picture over, each of its own ch
 
 for (const [name, python] of [
   ['no Python', { where: '', exitCode: 0, stdout: '' }],
-  ['a Python without numpy or Pillow', { ...PYTHON, exitCode: 1, stdout: '' }],
+  ['a Python without numpy or Pillow, or another terminal than Windows Terminal', { ...PYTHON, exitCode: 1, stdout: '' }],
 ] as const) {
   test(`herdr on Windows with ${name}: the button alone`, async ($, on) => {
     fakeHost(on, HERDR, ['/p/a.png'], { python })

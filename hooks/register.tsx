@@ -6,7 +6,7 @@ import type { Shot } from '../types'
 // Draws the markdown pictures of a reply, ![alt](path to an image file), under that message.
 // A click opens the picture in a full-window pane, where the other pictures of the conversation are one key away.
 // A terminal that cannot draw pictures gets a button for each instead, which opens the file in the system's image viewer.
-// herdr on Windows gets the button and the picture: scripts/follow.py lays it over rows this file draws for it.
+// herdr in Windows Terminal gets the button and the picture: scripts/follow.py lays it over rows this file draws for it.
 // /pic turns the pictures off and on for the conversation.
 //
 // The engine's Image element does the drawing (Kitty graphics). It is given bytes, not a file name, so it also works in
@@ -25,13 +25,14 @@ const CELL = { plugin: 'engine', key: 'cellPixels' } as const
 // herdr: the largest picture, in cells. scripts/prepare.py takes at most 32 rows
 const LAID_COLS = 100
 const LAID_ROWS = 30
+const LAID_STEP = 10 // widths go in steps: dragging the edge of a window would otherwise make a copy for every column
 // draw: the terminal has Kitty graphics. open: it has not, so a picture is a button that opens the file.
-// lay: as open, and in herdr on Windows the picture is also laid over the reply
+// lay: as open, and in herdr in Windows Terminal the picture is also laid over the reply
 type Mode = 'draw' | 'open' | 'lay'
 const SHOWN = {
   draw: 'This terminal draws local image files: the picture appears as a preview under that message.',
   open: 'This terminal cannot draw pictures, so the person gets a button under that message that opens the file in their image viewer.',
-  lay: 'The person gets a button under that message that opens the file in their image viewer, and also sees the picture there if Python with numpy and Pillow is installed.',
+  lay: 'The person gets a button under that message that opens the file in their image viewer, and in Windows Terminal may also see the picture there.',
 }
 // What Claude is told. Without it, replies hold no markdown pictures and there is nothing to show
 const how = (mode: Mode) =>
@@ -47,8 +48,8 @@ const ZOOM = atom({ plugin: 'answer-image', key: 'zoom' } as const, { shots: [],
 
 type Pic = { png: string; w: number; h: number }
 type Cell = { width: number; height: number } | undefined
-// The rows under a laid picture, as runs of [cells, color]. Row r is made of the character base + r, by which follow.py finds it
-type Place = { base: number; lines: [number, string][][] }
+// The rows under a laid picture, as runs of [text, color]. The text is private-use characters by which follow.py finds them
+type Place = [string, string][][]
 
 let cwd = ''
 const pics = new Map<string, Promise<Pic | undefined>>()
@@ -150,7 +151,8 @@ async function shrink($: EngineInterface, src: string, dir: string, dst: string,
   }
 }
 
-// Has scripts/prepare.py save the picture for follow.py and say which rows to draw. Fails without Python, numpy or Pillow.
+// Has scripts/prepare.py save the picture for follow.py and say which rows to draw. Fails without Python, numpy or Pillow,
+// and when herdr is in another terminal than Windows Terminal.
 // where.exe looks in PATH alone: started by name, a python.exe in the project folder could run instead
 async function prepare($: EngineInterface, path: string, columns: number): Promise<Place | undefined> {
   const where = `${(await $.env.get('SystemRoot')) ?? 'C:\\Windows'}\\System32\\where.exe`
@@ -308,7 +310,8 @@ export const register: Register = on => {
       const there = await Promise.all(found.map(s => imageAt($, s.path)))
       const files = found.filter((_, i) => there[i])
       if (files.length === 0) return row
-      const columns = Math.max(8, Math.min(LAID_COLS, (e.viewport?.columns ?? 80) - 6))
+      const room = Math.floor(((e.viewport?.columns ?? 80) - 6) / LAID_STEP) * LAID_STEP
+      const columns = Math.max(LAID_STEP, Math.min(LAID_COLS, room))
       const laid: Place[] = []
       for (const [i, s] of found.entries()) {
         const stat = there[i]
@@ -322,12 +325,10 @@ export const register: Register = on => {
           <Box flexDirection="column" marginLeft={2}>
             {laid.map((p, i) => (
               <Box key={`laid-${i}`} flexDirection="column" marginTop={1}>
-                {p.lines.map((runs, r) => (
+                {p.map((runs, r) => (
                   <Text key={`row-${r}`}>
-                    {runs.map(([cells, color], c) => (
-                      <Text key={`run-${c}`} color={color} backgroundColor={color}>
-                        {String.fromCharCode(p.base + r).repeat(cells)}
-                      </Text>
+                    {runs.map(([text, color], c) => (
+                      <Text key={`run-${c}`} color={color} backgroundColor={color}>{text}</Text>
                     ))}
                   </Text>
                 ))}

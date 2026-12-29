@@ -72,7 +72,7 @@ In [herdr](https://herdr.dev) inside Windows Terminal, pictures also appear in t
 python -m pip install numpy pillow
 ```
 
-Without them you get the button alone.
+Without them, or with herdr in another terminal, you get the button alone.
 
 The mod draws a blurred stand-in under the reply, and a small helper lays the real picture over it in a window of its own that lets clicks through. The helper writes nothing to the terminal, so scrolling and dragging do not break the picture up. While you scroll fast, an edge of the stand-in can show for a moment. There is no full-window view here, and with more than one herdr window open only one shows the pictures.
 
@@ -107,7 +107,7 @@ A mod runs with your permissions, so here is all this one does. The code is [`ho
 | Reads the messages of the conversation | To step through its pictures in the full window |
 | Runs `sips`, `mkdir` and `mv` (macOS) or Windows PowerShell | To make reduced copies |
 | Runs `open` (macOS) or `Invoke-Item` (Windows) | Only when you click a button to open a picture |
-| Writes to `claude-answer-image` in your temporary folder | The reduced copies. For herdr, also a list of the paths of those pictures. They stay until the system cleans that folder |
+| Writes to `claude-answer-image` in your temporary folder | The reduced copies. For herdr, also a list of the paths of those pictures. They stay until the system cleans that folder. Those for herdr are also deleted once they have not been used for 30 days, the next time a picture is shown |
 | herdr on Windows: runs `where.exe` and your Python | To find Python, prepare a picture and start the helper |
 | herdr on Windows: a helper that keeps running until herdr ends | Reads the text on herdr's screen and takes pictures of the Windows Terminal window, to find where the pictures go. It keeps neither. Its log holds times, cell sizes and errors |
 | Network | None |
@@ -120,6 +120,7 @@ A reply can repeat text from a file or web page you do not control. So the mod p
 git clone https://github.com/k4584587/answer-image
 claude --plugin-dir ./answer-image      # try it
 claude plugin test ./answer-image       # run the tests
+python answer-image/tests/scripts_test.py   # those of the Python part, on Windows
 claude plugin validate ./answer-image   # check what the engine would refuse
 ```
 

@@ -1,6 +1,6 @@
 {
   "name": "answer-image",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Shows the pictures in Claude's replies right in the terminal (Ghostty, kitty, herdr on Windows). Other terminals get a button that opens each picture.",
   "author": { "name": "k4584587", "url": "https://github.com/k4584587" },
   "homepage": "https://github.com/k4584587/answer-image",
